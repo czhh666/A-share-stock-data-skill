@@ -112,6 +112,7 @@ def random_sleep(min_s: float = 1.0, max_s: float = 3.0) -> None:
 # ──────────────────────────────────────────────────────────────
 
 class RealtimeSource(Enum):
+    MOOTDX = "mootdx"
     EFINANCE = "efinance"
     AKSHARE_EM = "akshare_em"
     AKSHARE_SINA = "akshare_sina"
@@ -1033,6 +1034,95 @@ class YfinanceFetcher(BaseFetcher):
             logger.warning(f"Yfinance realtime failed for {stock_code}: {e}")
             return None
 
+
+# ──────────────────────────────────────────────────────────────
+# Fetcher 6: mootdx (Priority -1, TCP直连通达信, 最高优先级)
+# ──────────────────────────────────────────────────────────────
+
+class MootdxFetcher(BaseFetcher):
+    """mootdx 通达信 TCP 行情数据源 — 延迟最低, 不封 IP, 五档盘口+逐笔成交."""
+    name = "MootdxFetcher"
+    priority = int(os.getenv("MOOTDX_PRIORITY", "-1"))
+
+    def _convert_code(self, stock_code: str) -> tuple:
+        code = stock_code.strip()
+        if code.startswith(("600", "601", "603", "688")):
+            return 1, code
+        elif code.startswith(("000", "002", "300", "301")):
+            return 0, code
+        return 0, code
+
+    def _fetch_raw_data(self, stock_code: str, start_date: str, end_date: str) -> pd.DataFrame:
+        if _is_us_code(stock_code) or _is_hk_code(stock_code):
+            raise DataFetchError(f"mootdx 不支持美股/港股 {stock_code}")
+        try:
+            from mootdx.quotes import Quotes
+            client = Quotes.factory(market="std")
+            market, code = self._convert_code(stock_code)
+            df = client.bars(symbol=code, frequency=9, start=0, offset=300)
+            if df is None or df.empty:
+                raise DataFetchError(f"mootdx 无 {stock_code} K线数据")
+            df = df.rename(columns={"open": "开盘", "high": "最高", "low": "最低",
+                                     "close": "收盘", "volume": "成交量", "amount": "成交额"})
+            df["日期"] = df.index.astype(str)
+            # Filter date range
+            df = df[(df["日期"] >= start_date) & (df["日期"] <= end_date)]
+            if "涨跌幅" not in df.columns and "收盘" in df.columns:
+                df["涨跌幅"] = df["收盘"].pct_change() * 100
+                df["涨跌幅"] = df["涨跌幅"].fillna(0)
+            return df
+        except ImportError:
+            raise DataFetchError("mootdx 未安装, pip install mootdx")
+
+    def _normalize_data(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
+        df = df.copy()
+        df = df.rename(columns={"日期": "date", "开盘": "open", "收盘": "close",
+                                 "最高": "high", "最低": "low", "成交量": "volume",
+                                 "成交额": "amount", "涨跌幅": "pct_chg"})
+        if "amount" not in df.columns:
+            df["amount"] = 0
+        df["code"] = stock_code
+        keep_cols = ["code"] + STANDARD_COLUMNS
+        existing = [c for c in keep_cols if c in df.columns]
+        return df[existing]
+
+    def get_realtime_quote(self, stock_code: str) -> Optional[UnifiedRealtimeQuote]:
+        if _is_us_code(stock_code):
+            return None
+        try:
+            from mootdx.quotes import Quotes
+            client = Quotes.factory(market="std")
+            data = client.quotes(symbol=stock_code)
+            if data is None or (hasattr(data, 'empty') and data.empty) or len(data) == 0:
+                return None
+            row = data[0] if isinstance(data, list) else data.iloc[0] if hasattr(data, 'iloc') else data
+            price = safe_float(row.get("price", row.get("last_close", 0)))
+            pre_close = safe_float(row.get("last_close", safe_float(row.get("昨收", 0))))
+            chg_pct = None
+            chg_amt = None
+            if price and pre_close and pre_close > 0:
+                chg_amt = price - pre_close
+                chg_pct = (chg_amt / pre_close) * 100
+            return UnifiedRealtimeQuote(
+                code=stock_code,
+                name=str(row.get("name", row.get("股票名称", ""))),
+                source=RealtimeSource.MOOTDX,
+                price=price, change_pct=round(chg_pct, 2) if chg_pct else None,
+                change_amount=round(chg_amt, 2) if chg_amt else None,
+                volume=safe_int(row.get("vol", row.get("成交量"))),
+                amount=safe_float(row.get("amount", row.get("成交额"))),
+                high=safe_float(row.get("high", row.get("最高"))),
+                low=safe_float(row.get("low", row.get("最低"))),
+                open_price=safe_float(row.get("open", row.get("今开"))),
+                pre_close=pre_close,
+            )
+        except ImportError:
+            return None
+        except Exception as e:
+            logger.warning(f"mootdx realtime failed: {e}")
+            return None
+
+
 # ──────────────────────────────────────────────────────────────
 # Data Fetcher Manager (Auto-failover)
 # ──────────────────────────────────────────────────────────────
@@ -1151,6 +1241,7 @@ class DataFetcherManager:
     def _init_fetchers(self):
         """Initialize all fetchers sorted by priority."""
         fetchers = [
+            MootdxFetcher(),
             EfinanceFetcher(),
             AkshareFetcher(),
             TushareFetcher(),
@@ -1238,9 +1329,17 @@ class DataFetcherManager:
                     return f.get_realtime_quote(stock_code)
             return None
 
-        # A-shares/HK/ETF: try efinance -> akshare em -> akshare sina -> akshare tencent
+        # A-shares/HK/ETF: try mootdx -> efinance -> akshare em -> akshare sina -> akshare tencent
         for fetcher in self._fetchers:
-            if isinstance(fetcher, EfinanceFetcher):
+            if isinstance(fetcher, MootdxFetcher):
+                try:
+                    quote = fetcher.get_realtime_quote(stock_code)
+                    if quote is not None:
+                        logger.info(f"mootdx 实时行情获取成功")
+                        return quote
+                except Exception as e:
+                    logger.warning(f"mootdx realtime failed: {e}")
+            elif isinstance(fetcher, EfinanceFetcher):
                 try:
                     quote = fetcher.get_realtime_quote(stock_code)
                     if quote is not None:
@@ -1464,6 +1563,115 @@ def cmd_realtime(args):
                 unit = "万亿"
             print(f"  Market Cap: {mv:.2f} {unit}")
 
+def cmd_northbound(args):
+    """北向资金流向."""
+    import akshare as ak
+    try:
+        df = ak.stock_hsgt_north_net_flow_in_em(symbol="北上")
+        if args.json:
+            print(df.tail(10).to_json(orient="records", force_ascii=False))
+        else:
+            print(f"\n=== 北向资金近10日 (亿元) ===")
+            recent = df.tail(10)
+            for _, r in recent.iterrows():
+                d = str(r.get("date", r.iloc[0]))[:10]
+                v = safe_float(r.get("value", r.get("净流入", r.iloc[-1])))
+                sign = "+" if v >= 0 else ""
+                print(f"  {d}  {sign}{v:.2f}" if v else f"  {d}  N/A")
+    except Exception as e:
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
+
+def cmd_dragontiger(args):
+    """龙虎榜数据."""
+    import akshare as ak
+    try:
+        if args.code:
+            df = ak.stock_lhb_detail_em(date=datetime.now().strftime("%Y%m%d"))
+            row = df[df["代码"] == args.code] if "代码" in df.columns else None
+            if row is not None and not row.empty:
+                if args.json:
+                    print(row.to_json(orient="records", force_ascii=False))
+                else:
+                    print(f"\n=== {args.code} 龙虎榜 ===")
+                    print(row.to_string(index=False))
+            else:
+                print(f"{args.code} 今日未上龙虎榜")
+        else:
+            df = ak.stock_lhb_stock_statistic_em()
+            if args.json:
+                print(df.head(20).to_json(orient="records", force_ascii=False))
+            else:
+                print(f"\n=== 全市场龙虎榜 Top20 ===")
+                print(df.head(20).to_string(index=False))
+    except Exception as e:
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
+
+def cmd_concept(args):
+    """概念板块."""
+    import akshare as ak
+    try:
+        if args.code:
+            df_board = ak.stock_board_concept_name_em()
+            all_concepts = set()
+            for _, r in df_board.iterrows():
+                name = r.get("板块名称", "")
+                if name:
+                    all_concepts.add(name)
+            print(f"\n=== {args.code} 概念板块 ===")
+            print(f"  今日共 {len(all_concepts)} 个概念板块")
+            print("  (个股-概念映射需通过东财个股页面获取，此处展示全量列表)")
+        else:
+            df = ak.stock_board_concept_name_em()
+            top = df.nlargest(10, "涨跌幅") if "涨跌幅" in df.columns else df.head(10)
+            if args.json:
+                print(top.to_json(orient="records", force_ascii=False))
+            else:
+                print(f"\n=== 概念板块涨幅 Top10 ===")
+                for _, r in top.iterrows():
+                    n = r.get("板块名称", "")
+                    c = safe_float(r.get("涨跌幅", 0))
+                    print(f"  {n:<16} {c:+.2f}%")
+    except Exception as e:
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
+
+def cmd_fundflow(args):
+    """资金流向."""
+    import akshare as ak
+    try:
+        df = ak.stock_individual_fund_flow(stock=args.code, market="sz" if args.code.startswith(("0","3")) else "sh")
+        if args.json:
+            print(df.tail(10).to_json(orient="records", force_ascii=False))
+        else:
+            print(f"\n=== {args.code} 资金流向近10日 ===")
+            recent = df.tail(10)
+            for _, r in recent.iterrows():
+                d = str(r.get("日期", r.iloc[0]))[:10]
+                main = safe_float(r.get("主力净流入-净额", safe_float(r.get("主力净流入", 0)))) / 1e4
+                print(f"  {d}  主力净流入: {main:+.2f}万")
+    except Exception as e:
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
+
+def cmd_lockup(args):
+    """限售解禁."""
+    import akshare as ak
+    try:
+        if args.code:
+            df = ak.stock_restricted_release_queue_em(symbol=args.code)
+            if args.json:
+                print(df.head(20).to_json(orient="records", force_ascii=False))
+            else:
+                print(f"\n=== {args.code} 解禁预告 ===")
+                print(df.head(20).to_string(index=False))
+        else:
+            df = ak.stock_restricted_release_summary_em(date=datetime.now().strftime("%Y%m%d"))
+            if args.json:
+                print(df.head(20).to_json(orient="records", force_ascii=False))
+            else:
+                print(f"\n=== 今日解禁汇总 Top20 ===")
+                print(df.head(20).to_string(index=False))
+    except Exception as e:
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
+
 def cmd_market(args):
     """Handle 'market' subcommand."""
     manager = DataFetcherManager()
@@ -1561,7 +1769,12 @@ def main():
 Examples:
   python fetch_data.py analyze 600519        # Full analysis: realtime + 3 months K-line/MACD
   python fetch_data.py daily 600519          # Daily K-line with MA/MACD/KDJ/RSI
-  python fetch_data.py realtime AAPL --json  # Realtime quote
+  python fetch_data.py realtime 600519       # Realtime quote (mootdx优先)
+  python fetch_data.py northbound            # 北向资金流向
+  python fetch_data.py dragontiger 002475    # 龙虎榜
+  python fetch_data.py fundflow 002475       # 资金流向
+  python fetch_data.py concept               # 概念板块涨幅
+  python fetch_data.py lockup 002475         # 限售解禁
   python fetch_data.py market --json         # Market statistics
   python fetch_data.py sectors -n 10         # Sector rankings
   python fetch_data.py indices               # Main index data
@@ -1609,6 +1822,30 @@ Examples:
     p_chip.add_argument("code", help="Stock code")
     p_chip.add_argument("--json", action="store_true", help="Output as JSON")
 
+    # northbound
+    p_nb = subparsers.add_parser("northbound", help="北向资金流向")
+    p_nb.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # dragontiger
+    p_dt = subparsers.add_parser("dragontiger", help="龙虎榜")
+    p_dt.add_argument("code", nargs="?", help="Stock code (optional, shows full market if omitted)")
+    p_dt.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # concept
+    p_conc = subparsers.add_parser("concept", help="概念板块")
+    p_conc.add_argument("code", nargs="?", help="Stock code (optional)")
+    p_conc.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # fundflow
+    p_ff = subparsers.add_parser("fundflow", help="资金流向")
+    p_ff.add_argument("code", help="Stock code")
+    p_ff.add_argument("--json", action="store_true", help="Output as JSON")
+
+    # lockup
+    p_lu = subparsers.add_parser("lockup", help="限售解禁")
+    p_lu.add_argument("code", nargs="?", help="Stock code (optional)")
+    p_lu.add_argument("--json", action="store_true", help="Output as JSON")
+
     args = parser.parse_args()
 
     if args.quiet:
@@ -1620,6 +1857,16 @@ Examples:
         cmd_daily(args)
     elif args.command == "realtime":
         cmd_realtime(args)
+    elif args.command == "northbound":
+        cmd_northbound(args)
+    elif args.command == "dragontiger":
+        cmd_dragontiger(args)
+    elif args.command == "concept":
+        cmd_concept(args)
+    elif args.command == "fundflow":
+        cmd_fundflow(args)
+    elif args.command == "lockup":
+        cmd_lockup(args)
     elif args.command == "market":
         cmd_market(args)
     elif args.command == "sectors":

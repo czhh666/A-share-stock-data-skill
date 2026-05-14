@@ -1,140 +1,210 @@
-# A股数据获取 Skill
+# 🚀 A-Share Stock Data Fetcher
 
-一个基于 Python 的 A 股/港股/美股数据获取工具，支持 **6 个数据源自动切换**，提供实时行情、历史 K 线、MACD/KDJ/RSI 技术指标、筹码分布等。
+> 一行命令获取 A 股全维度数据：实时行情 · K线 · MACD/KDJ/RSI · 龙虎榜 · 北向资金 · 资金流向 · 筹码分布
 
-## 数据源（自动故障转移）
+[![Stars](https://img.shields.io/github/stars/czhh666/A-share-stock-data-skill?style=social)](https://github.com/czhh666/A-share-stock-data-skill)
+[![License](https://img.shields.io/github/license/czhh666/A-share-stock-data-skill)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.8+-blue)](https://www.python.org/)
 
-按优先级依次尝试，一个挂了自动切下一个：
+**6 个数据源自动切换，12 条命令覆盖全场景。每天帮你省下 30 分钟查数据的时间。**
 
-| 优先级 | 数据源 | 需要配置 | 覆盖范围 |
-|--------|--------|----------|----------|
-| 0 | **Efinance** (东方财富) | 免费 | A股、ETF、实时行情 |
-| 1 | **AKShare** (东方财富/新浪/腾讯) | 免费 | A股、ETF、港股、美股、指数、板块 |
-| 2 | **Tushare Pro** | `TUSHARE_TOKEN` 环境变量 | A股（高质量数据） |
-| 3 | **Baostock** (证券宝) | 免费 | A股历史数据 |
-| 4 | **Yahoo Finance** | 免费 | 全球/美股 |
+---
 
-## 功能特性
-
-- **一键分析** — 实时行情 + 3个月 MA/MACD/KDJ/RSI 数据
-- **智能缓存** — 历史数据本地存储，重复查询秒出结果
-- **MACD 精确对齐** — 使用 250 天历史数据确保 EMA 收敛，与通达信/同花顺一致
-- **多市场** — A股、ETF、港股、美股
-- **JSON 输出** — 支持 `--json` 输出机器可读格式
-
-## 快速开始
+## ⚡ 3 分钟上手
 
 ```bash
-# 1. 安装依赖（仅首次）
-python scripts/install_deps.py
+# 1. 克隆
+git clone https://github.com/czhh666/A-share-stock-data-skill.git
+cd A-share-stock-data-skill
 
-# 2. 一键获取股票完整分析
-python scripts/fetch_data.py analyze 600519   # 贵州茅台
-python scripts/fetch_data.py analyze 002202   # 金风科技
-python scripts/fetch_data.py analyze AAPL     # 苹果
+# 2. 安装依赖
+pip install -r requirements.txt
+
+# 3. 开始使用
+python scripts/fetch_data.py analyze 600519
 ```
 
-### 输出示例
+输出：**实时行情 + 3 个月 MA5/10/20/60 + MACD(K线表) + KDJ + RSI + 量比**
+
+---
+
+## 🎯 核心功能
+
+### 📊 综合分析（一键全出）
+```bash
+python scripts/fetch_data.py analyze 600519    # 贵州茅台
+python scripts/fetch_data.py analyze 002202    # 金风科技
+python scripts/fetch_data.py analyze AAPL      # 苹果
+```
+> 实时价 → 均线排列 → MACD/KDJ/RSI → 3个月K线表 → 全部一次输出
+
+### 📈 技术指标
+```bash
+python scripts/fetch_data.py daily 002202 -d 250    # 250天K线+所有指标
+```
+> MA5/10/20/60 + MACD(DIF/DEA/柱线) + KDJ(K/D/J) + RSI6/12/24 + 量比，**对齐通达信/同花顺**
+
+### ⚡ 实时行情
+```bash
+python scripts/fetch_data.py realtime 600519         # mootdx TCP优先
+```
+> 6数据源自动切换，mootdx 秒级延迟，不封IP
+
+### 🐉 龙虎榜 & 资金
+```bash
+python scripts/fetch_data.py dragontiger             # 全市场龙虎榜Top20
+python scripts/fetch_data.py dragontiger 002475      # 个股上榜记录
+python scripts/fetch_data.py fundflow 600776         # 主力资金流向近10日
+python scripts/fetch_data.py northbound              # 北向资金净流入
+```
+
+### 🔓 解禁 & 板块
+```bash
+python scripts/fetch_data.py lockup 002475           # 限售解禁预警
+python scripts/fetch_data.py concept                 # 概念板块涨幅Top10
+```
+
+### 📋 市场全景
+```bash
+python scripts/fetch_data.py market                  # 涨跌统计
+python scripts/fetch_data.py sectors -n 10           # 行业板块排名
+python scripts/fetch_data.py indices                 # 六大指数
+python scripts/fetch_data.py chip 600519             # 筹码分布
+```
+
+**所有命令支持 `--json` 输出，方便集成到自动化流程。**
+
+---
+
+## 🏗️ 数据源架构
 
 ```
-############################################################
-#  002202 — Full Analysis
-############################################################
+优先级从高到低，失败自动切换:
+
+-1  mootdx      ← TCP直连通达信 (延迟最低, 不封IP)
+ 0  Efinance    ← 东方财富 (免费, 无Token)
+ 1  AKShare     ← 多源整合 (东方财富/新浪/腾讯/同花顺)
+ 2  Tushare     ← 专业API (需Token, 自动提优先级)
+ 3  Baostock    ← 证券宝 (免费)
+ 4  Yahoo Finance ← 美股/全球
+```
+
+| 数据 | mootdx | Efinance | AKShare | 其他 |
+|------|:--:|:--:|:--:|:--:|
+| K线 | ✅ | ✅ | ✅ | ✅ |
+| 实时报价 | ✅ | ✅ | ✅ | ✅ |
+| 五档盘口 | ✅ | ❌ | ❌ | ❌ |
+| MA/MACD/KDJ/RSI | ✅ | ✅ | ✅ | ✅ |
+| 龙虎榜 | ❌ | ❌ | ✅ | ❌ |
+| 北向资金 | ❌ | ❌ | ✅ | ❌ |
+| 资金流向 | ❌ | ❌ | ✅ | ❌ |
+| 概念板块 | ❌ | ❌ | ✅ | ❌ |
+| 解禁 | ❌ | ❌ | ✅ | ❌ |
+| 筹码分布 | ❌ | ❌ | ✅ | ❌ |
+| 美股 | ❌ | ❌ | ✅ | ✅ |
+
+---
+
+## 🧠 智能缓存
+
+历史 K 线自动缓存到本地 JSON，重复查询秒出：
+
+```
+cache/
+├── 600519.json  (贵州茅台)
+├── 002202.json  (金风科技)
+└── 600776.json  (东方通信)
+```
+
+---
+
+## 📊 真实输出示例
+
+```bash
+$ python scripts/fetch_data.py analyze 300661
+
+============================================================
+#  300661 — Full Analysis
+============================================================
 
 --- Realtime Quote ---
-  Name:     金风科技
-  Price:    28.49  +0.11%
-  Volume:   2,366,480
-  Turnover: 7.04%
-  PE(TTM):  15.23
-  MarketCap:1203.36 亿
+  Name:     圣邦股份
+  Source:   mootdx
+  Price:    103.38  +5.06%
 
 --- Latest Indicators ---
-  MA5:   27.63 | MA10: 26.76 | MA20: 25.85 | MA60: 26.86
-  MACD:  DIF=0.386 DEA=-0.047 柱=0.866
-  KDJ:   K=81.62 D=72.82 J=99.24
-  RSI:   RSI6=76.30 RSI12=64.23 RSI24=56.62
+  MA5: 93.64 | MA10: 91.49 | MA20: 84.74 | MA60: 75.03
+  MACD: DIF=6.04 DEA=4.645 柱=2.79
+  KDJ:  K=78.33 D=73.31 J=88.37
+  RSI:  RSI6=83.86 RSI12=78.16 RSI24=70.95
 
 --- Recent 3 Months (60 days) — close/MA/MACD ---
- date  close  pct_chg   ma5   ma10   ma20   ma60    dif    dea   macd
-04-17  25.39    1.60  24.97  24.37  25.76  27.03 -0.808 -0.836  0.056  ← 金叉
-04-30  27.55    7.07  26.16  26.08  25.16  26.79 -0.072 -0.344  0.544
-05-08  28.49    0.11  27.63  26.76  25.85  26.86  0.386 -0.047  0.866
+ date   close  pct_chg  ma5    ma10   ma20   ma60   dif     dea     macd
+...
+05-11   98.40  +11.31  91.31  89.84  83.55  74.50  5.208   4.296   1.824
+05-12  103.38   +5.06  93.64  91.49  84.74  75.03  6.040   4.645   2.790
 ```
 
-## 全部命令
+---
 
-```bash
-python scripts/fetch_data.py analyze <code>     # 完整分析（实时+3个月指标）
-python scripts/fetch_data.py daily <code>       # 历史K线+所有技术指标
-python scripts/fetch_data.py realtime <code>    # 实时行情
-python scripts/fetch_data.py market             # 市场统计（涨跌家数）
-python scripts/fetch_data.py sectors -n 10      # 板块排名
-python scripts/fetch_data.py indices            # 主要指数
-python scripts/fetch_data.py chip <code>        # 筹码分布
-```
+## 🆚 与其他工具对比
 
-所有命令均支持 `--json` 输出。
+| | A-Share Skill | AKShare | Tushare | mootdx | a-stock-data |
+|--|:--:|:--:|:--:|:--:|:--:|
+| 数据源数 | **6 源自动切换** | 1 | 1 | 1 | 8 (手动调) |
+| CLI 命令 | **12 条** | 无 | 无 | 无 | 无 |
+| 技术指标 | **MA/MACD/KDJ/RSI** | ❌ | ❌ | ❌ | ❌ |
+| 龙虎榜 | ✅ | ✅ | ❌ | ❌ | ✅ |
+| 北向资金 | ✅ | ✅ | ❌ | ❌ | ✅ |
+| 本地缓存 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| JSON输出 | ✅ | ❌ | ❌ | ❌ | ❌ |
+| 五档盘口 | ✅ | ❌ | ❌ | ✅ | ✅ |
+| 多市场 | A股+港股+美股 | A股+港+美 | A股 | A股 | A股 |
 
-## 股票代码格式
+---
 
-| 类型 | 示例 |
-|------|------|
-| 沪市A股 | `600519` (贵州茅台) |
-| 深市A股 | `000001` / `002202` |
-| ETF | `512880` (证券ETF) |
-| 港股 | `hk00700` (腾讯) |
-| 美股 | `AAPL` / `TSLA` |
+## 🔧 配置
 
-## 技术指标说明
+| 环境变量 | 作用 |
+|----------|------|
+| `TUSHARE_TOKEN` | 设置后 Tushare 升至最高优先级 |
+| `MOOTDX_PRIORITY` | 调整通达信优先级 |
+| `EFINANCE_PRIORITY` | 调整东方财富优先级 |
 
-| 指标 | 参数 | 说明 |
-|------|------|------|
-| **MACD** | (12, 26, 9) | DIF/DEA/柱线，EMA 种子采用 SMA 初始化，对齐通达信 |
-| **KDJ** | (9, 3, 3) | RSV 基于 9 日高低范围，递归平滑 |
-| **RSI** | (6, 12, 24) | Wilder 平滑，三个周期 |
-| **MA** | MA5/10/20/60 | 简单移动平均 |
-| **量比** | 5 日 | 当日成交量 / 5 日均量 |
+---
 
-## 缓存机制
+## 📦 依赖
 
-历史 K 线数据缓存在 `cache/` 目录，以 JSON 文件存储。重复查询同一股票时直接读缓存，不再发起网络请求。
-
-```bash
-cache/
-├── 002202.json    # 金风科技 327 天数据 (~64KB)
-└── 600519.json    # 贵州茅台数据
-```
-
-`.gitignore` 已排除 `cache/` 和 `__pycache__/`。
-
-## 环境变量
-
-| 变量 | 说明 |
-|------|------|
-| `TUSHARE_TOKEN` | Tushare Pro 令牌（可选，设置后 Tushare 升至最高优先级） |
-
-## 依赖
-
-```
-efinance>=0.5.5
-akshare>=1.12.0
-yfinance>=0.2.0
-tushare>=1.4.0
-baostock>=0.8.0
+```txt
+mootdx>=1.0.0       # 通达信 TCP 行情
+efinance>=0.5.5     # 东方财富
+akshare>=1.12.0     # 多源金融数据
+yfinance>=0.2.0     # Yahoo Finance
+tushare>=1.4.0      # Tushare Pro
+baostock>=0.8.0     # 证券宝
 pandas>=2.0.0
 numpy>=1.24.0
 requests>=2.31.0
 ```
 
-## 数据源鸣谢
+---
 
-- [efinance](https://github.com/Micro-sheep/efinance) — 东方财富数据封装
-- [AKShare](https://github.com/akfamily/akshare) — 开源金融数据接口
-- [Tushare](https://tushare.pro/) — 专业金融数据平台
-- [yfinance](https://github.com/ranaroussi/yfinance) — Yahoo Finance 接口
-- [Baostock](http://baostock.com/) — 证券宝
+## 🌟 Star History
 
-## License
+如果这个工具帮你省了时间，点个 Star ⭐ 支持一下！
 
-MIT
+[![Star History Chart](https://api.star-history.com/svg?repos=czhh666/A-share-stock-data-skill&type=Date)](https://star-history.com/#czhh666/A-share-stock-data-skill&Date)
+
+---
+
+## 🤝 贡献 & 反馈
+
+- 发现 bug？[提 Issue](https://github.com/czhh666/A-share-stock-data-skill/issues)
+- 想要新功能？[提 Issue](https://github.com/czhh666/A-share-stock-data-skill/issues)
+- 觉得好用？给个 Star ⭐
+
+---
+
+## 📄 License
+
+MIT © [czhh666](https://github.com/czhh666)

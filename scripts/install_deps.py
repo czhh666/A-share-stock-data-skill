@@ -13,6 +13,7 @@ REQUIREMENTS = [
     "tushare>=1.4.0",
     "baostock>=0.8.0",
     "requests>=2.31.0",
+    "mootdx>=1.0.0",
 ]
 
 OPTIONAL = [
